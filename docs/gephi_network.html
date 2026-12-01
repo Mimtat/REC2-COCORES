@@ -209,14 +209,36 @@ try {
  const renderer=new Sigma(g,document.getElementById('container'),{renderEdgeLabels:true,labelDensity:.4,labelRenderedSizeThreshold:6});
  renderer.setSetting('nodeReducer',(id,a)=>({...a,hidden:!nodeVisible(id),color:focus&&id!==focus&&!g.neighbors(focus).includes(id)?'#d9dfdd':a.color,forceLabel:id===focus}));
  renderer.setSetting('edgeReducer',(id,a)=>({...a,hidden:!edgeVisible(id),size:focus&&(g.source(id)===focus||g.target(id)===focus)?3:1,color:focus&&g.source(id)!==focus&&g.target(id)!==focus?'#edf0ee':a.color}));
- const update=()=>{date=quarters[+slider.value].date;document.getElementById('yearValue').textContent=quarters[+slider.value].label;focus=null;document.getElementById('info').textContent='Select a node. Team–case edges describe involvement; publication authors establish coauthorship.';renderer.refresh();};slider.oninput=update;update();
- document.getElementById('rec-layers').innerHTML=Object.keys(colors).map(k=>`<label><input type="checkbox" value="${k}" checked><span style="color:${colors[k]}">${k}</span></label>`).join('');
- document.querySelectorAll('#rec-layers input').forEach(cb=>cb.onchange=()=>{cb.checked?active.add(cb.value):active.delete(cb.value);renderer.refresh();});
+ function relayout(iter=300){
+  // start newly visible nodes next to already-placed neighbours
+  g.forEachNode(id=>{
+    const a=g.getNodeAttributes(id);
+    if(!nodeVisible(id)||a.placed)return;
+    const ns=g.neighbors(id).filter(n=>nodeVisible(n)&&g.getNodeAttribute(n,'placed'));
+    if(ns.length){
+      const mx=ns.reduce((s,n)=>s+g.getNodeAttribute(n,'x'),0)/ns.length;
+      const my=ns.reduce((s,n)=>s+g.getNodeAttribute(n,'y'),0)/ns.length;
+      g.mergeNodeAttributes(id,{x:mx+(Math.random()-.5)*30,y:my+(Math.random()-.5)*30});
+    }
+  });
+  // layout on the visible part only (parallel edges merged into one)
+  const sub=new Graph({type:'undirected'});
+  g.forEachNode(id=>{if(nodeVisible(id)){const a=g.getNodeAttributes(id);sub.addNode(id,{x:a.x,y:a.y,size:a.size});}});
+  g.forEachEdge(id=>{if(edgeVisible(id)){const s=g.source(id),t=g.target(id);if(s!==t)sub.mergeEdge(s,t);}});
+  if(sub.order>1){
+    const st={...forceAtlas2.inferSettings(sub),gravity:1,scalingRatio:30,adjustSizes:true,slowDown:2};
+    forceAtlas2.assign(sub,{iterations:iter,settings:st});
+    noverlap.assign(sub,{maxIterations:150,settings:{margin:12,ratio:1.4}});
+  }
+  sub.forEachNode((id,a)=>g.mergeNodeAttributes(id,{x:a.x,y:a.y,placed:true}));
+  renderer.refresh();
+  renderer.getCamera().animatedReset({duration:250});
+}
+const update=()=>{date=quarters[+slider.value].date;document.getElementById('yearValue').textContent=quarters[+slider.value].label;focus=null;document.getElementById('info').textContent='Select a node. Team–case edges describe involvement; publication authors establish coauthorship.';relayout();};slider.oninput=update;update(); document.getElementById('rec-layers').innerHTML=Object.keys(colors).map(k=>`<label><input type="checkbox" value="${k}" checked><span style="color:${colors[k]}">${k}</span></label>`).join('');
+ document.querySelectorAll('#rec-layers input').forEach(cb=>cb.onchange=()=>{cb.checked?active.add(cb.value):active.delete(cb.value);relayout();});
  renderer.on('clickNode',({node})=>{focus=node;const a=g.getNodeAttributes(node),rows=[];g.forEachEdge(node,(id,e,source,target)=>{if(edgeVisible(id))rows.push(g.getNodeAttribute(source===node?target:source,'label')+' — '+e.label+(e.record.start_date?' ('+e.record.start_date+' → '+(e.record.end_date||'ongoing')+')':''));});document.getElementById('info').innerHTML='<strong>'+esc(a.label)+'</strong><p>'+esc(a.kind)+'</p>'+rows.map(x=>'<p>'+esc(x)+'</p>').join('')+(!rows.length?'<p>No visible connections at this date.</p>':'');renderer.refresh();});
  renderer.on('clickStage',()=>{focus=null;renderer.refresh();});
- const settings=forceAtlas2.inferSettings(g);settings.gravity=1;settings.scalingRatio=10;
- document.getElementById('toggle').onclick=()=>{running=!running;document.getElementById('toggle').textContent=running?'⏸ Pause':'▶ Resume';};
- document.getElementById('noverlap').onclick=()=>{running=false;document.getElementById('toggle').textContent='▶ Resume';noverlap.assign(g,{maxIterations:100,settings:{margin:8,ratio:1.5}});renderer.refresh();};
- let ticks=0;function animate(){if(running){forceAtlas2.assign(g,{iterations:1,settings});renderer.refresh();if(++ticks>500){running=false;document.getElementById('toggle').textContent='▶ Resume';}}requestAnimationFrame(animate);}animate();
-} catch(error){document.getElementById('info').textContent=error.message;}
+ document.getElementById('toggle').textContent='↻ Re-layout';
+document.getElementById('toggle').onclick=()=>relayout(400);
+document.getElementById('noverlap').onclick=()=>relayout(150);} catch(error){document.getElementById('info').textContent=error.message;}
 </script></body></html>
