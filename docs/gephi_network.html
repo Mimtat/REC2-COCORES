@@ -167,11 +167,13 @@
 
     <div class="panel"><div class="panel-title">Readability</div>
       <label><input id="node-labels" type="checkbox" checked>Node labels</label>
+      <label><input id="avoid-overlap" type="checkbox" checked>Avoid label overlap</label>
       <label><input id="edge-labels" type="checkbox">Edge labels</label>
       <label class="range-label" for="node-size">Node size <output id="node-size-value">1.3×</output></label><input id="node-size" type="range" min="1" max="2.5" step="0.1" value="1.3">
       <label class="range-label" for="label-size">Text size <output id="label-size-value">15 px</output></label><input id="label-size" type="range" min="12" max="24" step="1" value="15">
+      <label class="range-label" for="member-gap">Member distance <output id="member-gap-value">220</output></label><input id="member-gap" type="range" min="150" max="420" step="10" value="220">
       <label class="range-label" for="spacing">Inner spacing <output id="spacing-value">1.3×</output></label><input id="spacing" type="range" min="0.8" max="2" step="0.1" value="1.3">
-      <p class="hint">Hover to explore; click to keep a selection. Scroll to zoom. Labels may be suppressed when crowded; zoom or select a node to read them.</p>
+      <p class="hint">Hover to explore; click to keep a selection. Scroll to zoom. Labels move to a free side of each node. Crowded labels are hidden; select a node to read its full name.</p>
     </div><div class="panel" id="filters"><div id="rec-layers"></div>
       <div class="panel-title">Filter</div>
       <div class="filters-grid">
@@ -211,7 +213,7 @@ try {
  // ---- categories (colour = type of collaboration) ----
  const colors={Theme:'#149559','Case study':'#687a7c',Event:'#d95f3b',Publication:'#386d9c',Other:'#8b8f94',Team:'#6760a5',Member:'#a36c4c',Output:'#4f8fc0',Keyword:'#b7a02c'};
  const sizes={Theme:14,'Case study':13,Event:11,Publication:11,Other:10,Team:18,Member:9,Output:11,Keyword:8};
- const ui={nodes:true,edges:false,nodeScale:1.3,textSize:15,spacing:1.3};
+ const ui={nodes:true,edges:false,nodeScale:1.3,textSize:15,spacing:1.3,avoidOverlap:true,memberGap:220};
  const INNER=new Set(['Theme','Case study','Event','Publication','Other','Output','Keyword']); // move freely inside the circle
  const themeCaseIds=new Set((d.links.themeCase||[]).map(x=>x.case_id));
  // a "case" record becomes Event / Publication / Case study / Other: explicit field first, then name prefix, then theme link
@@ -255,13 +257,14 @@ try {
  const teamIds=g.filterNodes((_,a)=>a.kind==='Team').sort();
  teamIds.forEach((id,i)=>{const ang=-Math.PI/2+i*2*Math.PI/teamIds.length;g.mergeNodeAttributes(id,{x:R*Math.cos(ang),y:R*Math.sin(ang),ang,fixed:true,placed:true});});
  const byTeam={};g.forEachNode((id,a)=>{if(a.kind==='Member')(byTeam[a.record.team_id]??=[]).push(id);});
- Object.entries(byTeam).forEach(([tm,ms])=>{
+ function placeMembers(){Object.entries(byTeam).forEach(([tm,ms])=>{
   ms.sort();const known=g.hasNode(tm),ang=known?g.getNodeAttribute(tm,'ang'):Math.PI;
-  const sector=2*Math.PI/Math.max(1,teamIds.length),columns=Math.max(1,Math.floor(sector*(R+140)/65));
+  const sector=2*Math.PI/Math.max(1,teamIds.length),columns=Math.max(1,Math.floor(sector*(R+ui.memberGap)/90));
   ms.forEach((m,j)=>{const row=Math.floor(j/columns),count=Math.min(columns,ms.length-row*columns),col=j%columns;
-   const delta=Math.min(0.13,sector*0.78/Math.max(1,count)),theta=ang+(col-(count-1)/2)*delta,r=R+145+row*85;
+   const delta=Math.min(0.16,sector*0.78/Math.max(1,count)),theta=ang+(col-(count-1)/2)*delta,r=R+ui.memberGap+row*105;
    g.mergeNodeAttributes(m,{x:r*Math.cos(theta),y:r*Math.sin(theta),fixed:true,placed:true});});
- });
+ });}
+ placeMembers();
 
  // ---- time axis ----
  const years=[2026,new Date().getFullYear()];g.forEachNode((_,a)=>{for(const k of ['start_date','end_date','first_visible_date','release_date','publication_date','event_date','published_date'])if(a.record[k])years.push(+a.record[k].slice(0,4));});g.forEachEdge((_,a)=>{for(const k of ['start_date','end_date'])if(a.record[k])years.push(+a.record[k].slice(0,4));});
@@ -353,30 +356,80 @@ try {
  }
  const near=id=>focusNodes.has(id);
  renderer.setSetting('nodeReducer',(id,a)=>{const n=near(id),on=ui.nodes||n;
-  return {...a,hidden:!vis.has(id),size:a.size*ui.nodeScale*(id===focus?1.18:1),color:focus&&!n?'#e1e6e4':a.color,zIndex:n?2:(a.kind==='Team'?1:0),label:a.kind==='Team'||!on?'':a.label,forceLabel:n&&a.kind!=='Team'};});
+  return {...a,hidden:!vis.has(id),size:a.size*ui.nodeScale*(id===focus?1.18:1),color:focus&&!n?'#e1e6e4':a.color,zIndex:n?2:(a.kind==='Team'?1:0),label:'',forceLabel:false};});
  renderer.setSetting('edgeReducer',(id,a)=>{const on=focusEdges.has(id),weight=weights.get(id)||1;
   return {...a,hidden:!visEdges.has(id),size:(0.55+weight*0.65)*(on?1.3:1),label:ui.edges&&(!focus||on)?a.label:'',color:focus&&!on?'#f0f3f1':on?'#467e7c':a.color};});
 
- // ---- CeTi-style overlay: faint ring + team names rotated around the circle ----
+ // ---- SVG arcs and collision-aware node labels in viewport coordinates ----
  const NS='http://www.w3.org/2000/svg';
- const svg=document.createElementNS(NS,'svg');svg.setAttribute('style','position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:3');
- const ring=document.createElementNS(NS,'circle');ring.setAttribute('fill','none');ring.setAttribute('stroke','#dfe5e3');ring.setAttribute('stroke-width','1.5');svg.appendChild(ring);
- const lbl={};
- teamIds.forEach(id=>{const t=document.createElementNS(NS,'text');t.setAttribute('font-family','system-ui,-apple-system,Segoe UI,Roboto,sans-serif');t.setAttribute('font-size','15');t.setAttribute('class','team-label');t.setAttribute('tabindex','0');t.setAttribute('role','button');t.setAttribute('aria-label',g.getNodeAttribute(id,'label'));
- t.addEventListener('pointerenter',()=>setHover(id));t.addEventListener('pointerleave',()=>setHover(null));t.addEventListener('click',()=>pin(id));t.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();pin(id);}});t.setAttribute('font-weight','600');t.setAttribute('dominant-baseline','central');t.textContent=g.getNodeAttribute(id,'label').replace(/^Team\s+/i,'');svg.appendChild(t);lbl[id]=t;});
+ const make=(tag,attrs={})=>{const el=document.createElementNS(NS,tag);for(const[k,v]of Object.entries(attrs))el.setAttribute(k,v);return el;};
+ const svg=make('svg',{style:'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:3','aria-label':'Team arcs and network labels'});
+ const defs=make('defs');svg.appendChild(defs);
+ const ring=make('circle',{fill:'none',stroke:'#e1e7e5','stroke-width':1.5});svg.appendChild(ring);
+ const arcGroup=make('g'),nodeLabelGroup=make('g');svg.appendChild(arcGroup);svg.appendChild(nodeLabelGroup);
+ const lbl={},paths={},segments={},nodeLabels={},leaders={};
+ const measureCanvas=document.createElement('canvas'),measure=measureCanvas.getContext('2d');
+ const textWidth=(text,size=ui.textSize,weight=500)=>{measure.font=weight+' '+size+'px system-ui, sans-serif';return measure.measureText(text).width;};
+ const shorten=(text,width,size,weight)=>{if(textWidth(text,size,weight)<=width)return text;let lo=0,hi=text.length;while(lo<hi){const mid=Math.ceil((lo+hi)/2);if(textWidth(text.slice(0,mid)+'…',size,weight)<=width)lo=mid;else hi=mid-1;}return text.slice(0,lo)+'…';};
+ const wire=(el,id)=>{el.addEventListener('pointerenter',()=>setHover(id));el.addEventListener('pointerleave',()=>setHover(null));el.addEventListener('click',()=>pin(id));el.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();pin(id);}});};
+ const styleLabel=(el,id)=>{el.setAttribute('class','team-label');el.setAttribute('font-family','system-ui, sans-serif');el.setAttribute('fill','#243b42');el.setAttribute('tabindex','0');el.setAttribute('role','button');el.setAttribute('aria-label',g.getNodeAttribute(id,'label'));wire(el,id);};
+ teamIds.forEach((id,i)=>{
+  const path=make('path',{id:'team-arc-'+i});defs.appendChild(path);paths[id]=path;
+  const segment=make('path',{fill:'none',stroke:g.getNodeAttribute(id,'color'),'stroke-width':4,'stroke-linecap':'round',style:'pointer-events:stroke;cursor:pointer'});arcGroup.appendChild(segment);segments[id]=segment;wire(segment,id);
+  const t=make('text',{'font-weight':650,'text-anchor':'middle'});styleLabel(t,id);t.setAttribute('fill','#3b3569');
+  const tp=make('textPath',{href:'#team-arc-'+i,startOffset:'50%'});t.appendChild(tp);const title=make('title');title.textContent=g.getNodeAttribute(id,'label');t.appendChild(title);arcGroup.appendChild(t);lbl[id]={text:t,pathText:tp};
+ });
+ g.forEachNode((id,a)=>{if(a.kind==='Team')return;const leader=make('line',{stroke:'#b6c1be','stroke-width':1,display:'none'});nodeLabelGroup.appendChild(leader);leaders[id]=leader;
+  const t=make('text',{'dominant-baseline':'central'});styleLabel(t,id);nodeLabelGroup.appendChild(t);nodeLabels[id]=t;
+ });
  document.getElementById('container').appendChild(svg);
+ const intersects=(a,b)=>a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y;
+ function labelBox(x,y,w,h){return {x:x-4,y:y-h/2-3,w:w+8,h:h+6};}
+ function rectHitsCircle(rect,c){const x=Math.max(rect.x,Math.min(c.x,rect.x+rect.w)),y=Math.max(rect.y,Math.min(c.y,rect.y+rect.h));return (x-c.x)**2+(y-c.y)**2<(c.r+3)**2;}
+ const polar=(c,r,a)=>({x:c.x+r*Math.cos(a),y:c.y+r*Math.sin(a)});
+ function arcPath(c,r,angle,half,reverse=false){const start=polar(c,r,angle+(reverse?half:-half)),end=polar(c,r,angle+(reverse?-half:half));return `M ${start.x} ${start.y} A ${r} ${r} 0 0 ${reverse?0:1} ${end.x} ${end.y}`;}
  function drawOverlay(){
-  const c=renderer.graphToViewport({x:0,y:0}),e=renderer.graphToViewport({x:R,y:0});
-  ring.setAttribute('cx',c.x);ring.setAttribute('cy',c.y);ring.setAttribute('r',Math.hypot(e.x-c.x,e.y-c.y));
+  const bounds=document.getElementById('container').getBoundingClientRect(),width=bounds.width,height=bounds.height;
+  const c=renderer.graphToViewport({x:0,y:0}),e=renderer.graphToViewport({x:R,y:0}),radius=Math.hypot(e.x-c.x,e.y-c.y);
+  ring.setAttribute('cx',c.x);ring.setAttribute('cy',c.y);ring.setAttribute('r',radius);
+  const occupied=[],circles=[];
+  for(const id of vis){const a=g.getNodeAttributes(id),p=renderer.graphToViewport(a);circles.push({x:p.x,y:p.y,r:a.size*ui.nodeScale*(id===focus?1.18:1)});}
+  const arcHalf=Math.min(Math.PI*.42,Math.PI/Math.max(1,teamIds.length)*.83);
   for(const id of teamIds){
-   const ang=g.getNodeAttribute(id,'ang'),ux=Math.cos(ang),uy=Math.sin(ang);
-   const p=renderer.graphToViewport({x:(R+36)*ux,y:(R+36)*uy}),q=renderer.graphToViewport({x:(R+37)*ux,y:(R+37)*uy});
-   const th=Math.atan2(q.y-p.y,q.x-p.x)*180/Math.PI,flip=Math.abs(th)>90,t=lbl[id];
-   t.setAttribute('transform','translate('+p.x+','+p.y+') rotate('+(flip?th+180:th)+')');
-   t.setAttribute('text-anchor',flip?'end':'start');
-   t.setAttribute('fill','#3b3569');t.setAttribute('font-size',ui.textSize);t.setAttribute('font-weight',focus===id?'800':'600');
-   t.setAttribute('opacity',(focus&&!near(id))?'0.25':'1');
-   t.setAttribute('display',vis.has(id)&&(ui.nodes||near(id))?'':'none');
+   const a=g.getNodeAttributes(id),p=renderer.graphToViewport(a),angle=Math.atan2(p.y-c.y,p.x-c.x),reverse=Math.sin(angle)>0;
+   const visible=vis.has(id),show=visible&&(ui.nodes||near(id)),label=lbl[id];
+   segments[id].setAttribute('d',arcPath(c,radius,angle,arcHalf));segments[id].setAttribute('display',visible?'':'none');segments[id].setAttribute('opacity',focus&&!near(id)?.12:.5);
+   // Reserve a separate band outside the team nodes, before the member ring.
+   const labelR=radius+sizes.Team*ui.nodeScale+ui.textSize+8;
+   paths[id].setAttribute('d',arcPath(c,labelR,angle,arcHalf,reverse));
+   const full=a.label.replace(/^Team\s+/i,''),budget=2*arcHalf*labelR*.92;
+   let fontSize=ui.textSize;while(fontSize>12&&textWidth(full,fontSize,650)>budget)fontSize--;
+   label.pathText.textContent=shorten(full,budget,fontSize,650);
+   label.text.setAttribute('font-size',fontSize);label.text.setAttribute('display',show?'':'none');label.text.setAttribute('opacity',focus&&!near(id)?.25:1);
+   if(show){
+    const textAngle=Math.min(arcHalf,textWidth(label.pathText.textContent,fontSize,650)/(2*labelR));
+    const samples=[-textAngle,-textAngle/2,0,textAngle/2,textAngle].map(v=>polar(c,labelR,angle+v));
+    const xs=samples.map(p=>p.x),ys=samples.map(p=>p.y),pad=fontSize+5;
+    occupied.push({x:Math.min(...xs)-pad,y:Math.min(...ys)-pad,w:Math.max(...xs)-Math.min(...xs)+pad*2,h:Math.max(...ys)-Math.min(...ys)+pad*2});
+   }
+  }
+  // Place the focus first, then its neighbours, members and other nodes.
+  const priority=id=>id===focus?0:near(id)?1:g.getNodeAttribute(id,'kind')==='Member'?2:3;
+  const order=[...vis].filter(id=>nodeLabels[id]).sort((a,b)=>priority(a)-priority(b)||a.localeCompare(b));
+  for(const el of Object.values(nodeLabels))el.setAttribute('display','none');for(const el of Object.values(leaders))el.setAttribute('display','none');
+  for(const id of order){
+   if(!ui.nodes&&!near(id))continue;
+   const a=g.getNodeAttributes(id),p=renderer.graphToViewport(a),t=nodeLabels[id],fontSize=ui.textSize,r=a.size*ui.nodeScale*(id===focus?1.18:1),gap=r+10;
+   const maxWidth=Math.min(260,Math.max(110,width*.32));const text=shorten(a.label,maxWidth,fontSize,500),w=textWidth(text,fontSize),h=fontSize*1.15;
+   const candidates=[{x:p.x+gap,y:p.y},{x:p.x-gap-w,y:p.y},{x:p.x-w/2,y:p.y-gap-h/2},{x:p.x-w/2,y:p.y+gap+h/2},{x:p.x+gap,y:p.y-gap},{x:p.x-gap-w,y:p.y+gap},{x:p.x+gap,y:p.y+gap},{x:p.x-gap-w,y:p.y-gap}];
+   let chosen=null;for(const candidate of candidates){const box=labelBox(candidate.x,candidate.y,w,h);
+    if(box.x<3||box.y<3||box.x+box.w>width-3||box.y+box.h>height-3)continue;
+    if(ui.avoidOverlap&&(occupied.some(other=>intersects(box,other))||circles.some(circle=>rectHitsCircle(box,circle))))continue;
+    chosen={...candidate,box};break;
+   }
+   if(!chosen)continue; // Full text remains in the details panel on selection.
+   t.textContent=text;t.setAttribute('x',chosen.x);t.setAttribute('y',chosen.y);t.setAttribute('font-size',fontSize);t.setAttribute('display','');t.setAttribute('opacity',focus&&!near(id)?.25:1);occupied.push(chosen.box);
+   if(Math.abs(chosen.y-p.y)>h){const l=leaders[id],endX=Math.max(chosen.x,Math.min(p.x,chosen.x+w));l.setAttribute('x1',p.x);l.setAttribute('y1',p.y);l.setAttribute('x2',endX);l.setAttribute('y2',chosen.y);l.setAttribute('display','');l.setAttribute('opacity',focus&&!near(id)?.15:.6);}
   }
  }
  renderer.on('afterRender',drawOverlay);drawOverlay();
@@ -397,6 +450,8 @@ try {
  document.getElementById('clear').onclick=()=>{pinned=null;hovered=null;refreshFocus();};
  document.getElementById('fit').onclick=()=>renderer.getCamera().animatedReset({duration:350});
  document.getElementById('node-labels').onchange=e=>{ui.nodes=e.target.checked;renderer.refresh();};
+ document.getElementById('avoid-overlap').onchange=e=>{ui.avoidOverlap=e.target.checked;renderer.refresh();};
+ document.getElementById('member-gap').oninput=e=>{ui.memberGap=+e.target.value;document.getElementById('member-gap-value').textContent=ui.memberGap;placeMembers();renderer.refresh();};
  document.getElementById('edge-labels').onchange=e=>{ui.edges=e.target.checked;renderer.refresh();};
  document.getElementById('node-size').oninput=e=>{ui.nodeScale=+e.target.value;document.getElementById('node-size-value').textContent=ui.nodeScale+'×';temp=22;running=true;document.getElementById('toggle').textContent='⏸ Pause';renderer.refresh();};
  document.getElementById('label-size').oninput=e=>{ui.textSize=+e.target.value;document.getElementById('label-size-value').textContent=ui.textSize+' px';renderer.setSetting('labelSize',ui.textSize);renderer.setSetting('edgeLabelSize',ui.textSize-1);renderer.refresh();};
