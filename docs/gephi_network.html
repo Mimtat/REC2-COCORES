@@ -151,10 +151,10 @@
       <div class="panel-title">Layout</div>
       <div class="controls-row">
         <button id="toggle">⏸ Pause</button>
-        <button id="noverlap">✨ Space</button>
+        <button id="noverlap">↻ Re-layout</button>
        
       </div>
-      <div class="hint">“Space” pauses and spreads clustered neighbors around connected nodes.</div>
+      <div class="hint">Teams stay fixed on the circle. “Re-layout” shakes up the collaborations inside it.</div>
     </div>
 
     <div class="panel" id="filters"><div id="rec-layers"></div>
@@ -184,41 +184,131 @@
 
   <div id="container"></div><div id="info" class="panel" style="position:fixed;right:12px;top:12px;max-width:300px;font:13px system-ui">Select a node. Team–case edges describe involvement; publication authors establish coauthorship.</div>
 
+
 <script type="module">
 import Sigma from "https://cdn.jsdelivr.net/npm/sigma@3.0.2/+esm";
 import Graph from "https://cdn.jsdelivr.net/npm/graphology@0.25.4/+esm";
-import forceAtlas2 from "https://cdn.jsdelivr.net/npm/graphology-layout-forceatlas2/+esm";
-import noverlap from "https://cdn.jsdelivr.net/npm/graphology-layout-noverlap/+esm";
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 try {
  const response=await fetch('./data.json');if(!response.ok)throw Error('Cannot load data.json');const d=await response.json();
- const g=new Graph({multi:true,type:'undirected'});let counter=0;
- const colors={Theme:'#149559',Case:'#687a7c',Team:'#6760a5',Member:'#a36c4c',Publication:'#386d9c',Keyword:'#b7822c'};
- const add=(kind,id,label,record)=>{const i=counter++;g.addNode(id,{label:id+' · '+label,kind,record,x:Math.cos(i*2.4)*Math.sqrt(i+1)*20,y:Math.sin(i*2.4)*Math.sqrt(i+1)*20,size:kind==='Theme'?12:8,color:record.color_hex||colors[kind]});};
- d.themes.forEach(x=>add('Theme',x.theme_id,x.theme_name,x));d.cases.forEach(x=>add('Case',x.case_id,x.case_name,x));d.teams.forEach(x=>add('Team',x.team_id,x.team_name,x));d.people.forEach(x=>add('Member',x.person_id,x.full_name,x));d.publications.forEach(x=>add('Publication',x.publication_id,x.title,x));d.keywords.forEach(x=>add('Keyword',x.keyword_id,x.keyword_label,x));
+ const g=new Graph({multi:true,type:'undirected'});
+ // ---- categories (colour = type of collaboration) ----
+ const colors={Theme:'#149559','Case study':'#687a7c',Event:'#d95f3b',Publication:'#386d9c',Other:'#8b8f94',Team:'#6760a5',Member:'#a36c4c',Output:'#4f8fc0',Keyword:'#b7a02c'};
+ const sizes={Theme:14,'Case study':10,Event:9,Publication:9,Other:8,Team:13,Member:6,Output:7,Keyword:5};
+ const INNER=new Set(['Theme','Case study','Event','Publication','Other','Output','Keyword']); // move freely inside the circle
+ const themeCaseIds=new Set((d.links.themeCase||[]).map(x=>x.case_id));
+ // a "case" record becomes Event / Publication / Case study / Other: explicit field first, then name prefix, then theme link
+ const modeOf=c=>{const t=String(c.case_type||c.type||c.category||c.mode||'').toLowerCase(),n=String(c.case_name||'');
+  if(t.includes('event')||/^event\b/i.test(n))return 'Event';
+  if(t.includes('publication')||/^publication\b/i.test(n))return 'Publication';
+  if(t.includes('case')||/^(CS\s?\d|case)/i.test(n)||themeCaseIds.has(c.case_id))return 'Case study';
+  return 'Other';};
+ let counter=0;
+ const add=(kind,id,label,record)=>{const i=counter++;g.addNode(id,{label,kind,record,x:Math.cos(i*2.4)*60,y:Math.sin(i*2.4)*60,size:sizes[kind],color:record.color_hex||colors[kind],placed:false});};
+ d.themes.forEach(x=>add('Theme',x.theme_id,x.theme_name,x));
+ d.cases.forEach(x=>add(modeOf(x),x.case_id,x.case_name,x));
+ d.teams.forEach(x=>add('Team',x.team_id,x.team_name,x));
+ d.people.forEach(x=>add('Member',x.person_id,x.full_name,x));
+ d.publications.forEach(x=>add('Output',x.publication_id,x.title,x));
+ d.keywords.forEach(x=>add('Keyword',x.keyword_id,x.keyword_label,x));
  const connect=(a,b,label,record={})=>{if(g.hasNode(a)&&g.hasNode(b))g.addUndirectedEdgeWithKey('e'+counter++,a,b,{label,record,size:1.5,color:label==='Authorship'?'#386d9c':'#a0b2b1'});};
- d.links.themeCase.forEach(x=>connect(x.theme_id,x.case_id,'Theme–case',x));d.collaborationStages.forEach(x=>connect(x.team_id,x.case_id,x.state,x));d.people.forEach(x=>connect(x.team_id,x.person_id,'Membership',x));
- d.links.publicationAuthor.forEach(x=>connect(x.person_id,x.publication_id,'Authorship',x));d.links.publicationCase.forEach(x=>connect(x.publication_id,x.case_id,'Publication case',x));d.links.publicationKeyword.forEach(x=>connect(x.publication_id,x.keyword_id,'Keyword',x));
+ d.links.themeCase.forEach(x=>connect(x.theme_id,x.case_id,'Theme–case',x));
+ d.collaborationStages.forEach(x=>connect(x.team_id,x.case_id,x.state,x));
+ d.people.forEach(x=>connect(x.team_id,x.person_id,'Membership',x));
+ d.links.publicationAuthor.forEach(x=>connect(x.person_id,x.publication_id,'Authorship',x));
+ d.links.publicationCase.forEach(x=>connect(x.publication_id,x.case_id,'Publication case',x));
+ d.links.publicationKeyword.forEach(x=>connect(x.publication_id,x.keyword_id,'Keyword',x));
+
+ // ---- fixed positions: teams on a circle, members fanned out outside it ----
+ const R=320, RIN=R*0.8;
+ const teamIds=g.filterNodes((_,a)=>a.kind==='Team').sort();
+ teamIds.forEach((id,i)=>{const ang=-Math.PI/2+i*2*Math.PI/teamIds.length;g.mergeNodeAttributes(id,{x:R*Math.cos(ang),y:R*Math.sin(ang),ang,fixed:true,placed:true});});
+ const byTeam={};g.forEachNode((id,a)=>{if(a.kind==='Member')(byTeam[a.record.team_id]??=[]).push(id);});
+ Object.entries(byTeam).forEach(([tm,ms])=>{
+  if(!g.hasNode(tm))return;const ang=g.getNodeAttribute(tm,'ang');
+  ms.forEach((m,j)=>{const a=ang+(j-(ms.length-1)/2)*0.17,r=R+85+(j%2)*20;g.mergeNodeAttributes(m,{x:r*Math.cos(a),y:r*Math.sin(a),fixed:true,placed:true});});
+ });
+
+ // ---- time axis ----
  const years=[2026,new Date().getFullYear()];g.forEachNode((_,a)=>{for(const k of ['start_date','end_date','first_visible_date'])if(a.record[k])years.push(+a.record[k].slice(0,4));});g.forEachEdge((_,a)=>{for(const k of ['start_date','end_date'])if(a.record[k])years.push(+a.record[k].slice(0,4));});
  const quarters=[];for(let y=Math.min(...years);y<=Math.max(...years);y++)for(let q=1;q<=4;q++)quarters.push({label:y+' Q'+q,date:new Date(Date.UTC(y,q*3,0)).toISOString().slice(0,10)});
- const slider=document.getElementById('yearSlider');slider.min=0;slider.max=quarters.length-1;slider.value=Math.min(quarters.length-1,(new Date().getFullYear()-Math.min(...years))*4+Math.floor(new Date().getMonth()/3));
- let date='',focus=null,active=new Set(Object.keys(colors)),running=true;
+ const slider=document.getElementById('yearSlider');slider.min=0;slider.max=quarters.length-1;slider.value=0;
+
+ // ---- what is visible at the selected quarter ----
+ let date='',focus=null,active=new Set(Object.keys(colors)),running=true,temp=0;
+ let vis=new Set(),visEdges=new Set(),mov=[],visTeams=[];
  const inside=r=>(!r.start_date||r.start_date<=date)&&(!r.end_date||date<r.end_date);
- const baseVisible=id=>{const a=g.getNodeAttributes(id);return active.has(a.kind)&&inside(a.record)&&(!a.record.first_visible_date||a.record.first_visible_date<=date);};
-const edgeOk=id=>baseVisible(g.source(id))&&baseVisible(g.target(id))&&inside(g.getEdgeAttribute(id,'record'));
-const nodeVisible=id=>baseVisible(id)&&(g.getNodeAttribute(id,'kind')==='Theme'||g.someEdge(id,e=>edgeOk(e)));
-const edgeVisible=id=>edgeOk(id)&&nodeVisible(g.source(id))&&nodeVisible(g.target(id));
-  const renderer=new Sigma(g,document.getElementById('container'),{renderEdgeLabels:true,labelDensity:.4,labelRenderedSizeThreshold:6});
- renderer.setSetting('nodeReducer',(id,a)=>({...a,hidden:!nodeVisible(id),color:focus&&id!==focus&&!g.neighbors(focus).includes(id)?'#d9dfdd':a.color,forceLabel:id===focus}));
- renderer.setSetting('edgeReducer',(id,a)=>({...a,hidden:!edgeVisible(id),size:focus&&(g.source(id)===focus||g.target(id)===focus)?3:1,color:focus&&g.source(id)!==focus&&g.target(id)!==focus?'#edf0ee':a.color}));
- const update=()=>{date=quarters[+slider.value].date;document.getElementById('yearValue').textContent=quarters[+slider.value].label;focus=null;document.getElementById('info').textContent='Select a node. Team–case edges describe involvement; publication authors establish coauthorship.';renderer.refresh();};slider.value=0;slider.oninput=update;update();
+ const base=id=>{const a=g.getNodeAttributes(id);return active.has(a.kind)&&inside(a.record)&&(!a.record.first_visible_date||a.record.first_visible_date<=date);};
+ const other=(id,s,t)=>s===id?t:s;
+ const hasTeamEdge=id=>g.someEdge(id,(e,ea,s,t)=>g.getNodeAttribute(other(id,s,t),'kind')==='Team'&&inside(ea.record));
+ const visibleNode=id=>{
+  if(!base(id))return false;
+  const a=g.getNodeAttributes(id);
+  switch(a.kind){
+   case 'Member':{const tm=a.record.team_id;return g.hasNode(tm)&&inside(g.getNodeAttribute(tm,'record'));}
+   case 'Event':case 'Publication':case 'Other':return hasTeamEdge(id);          // appears with its first team connection
+   case 'Keyword':return g.someEdge(id,(e,ea,s,t)=>{const o=other(id,s,t);return g.getNodeAttribute(o,'kind')==='Output'&&base(o);});
+   default:return true;                                                            // Team, Theme, Case study, Output
+  }};
+ function recompute(){
+  vis=new Set(g.nodes().filter(visibleNode));
+  visEdges=new Set(g.edges().filter(e=>vis.has(g.source(e))&&vis.has(g.target(e))&&inside(g.getEdgeAttribute(e,'record'))));
+  mov=[...vis].filter(id=>INNER.has(g.getNodeAttribute(id,'kind')));
+  visTeams=[...vis].filter(id=>g.getNodeAttribute(id,'kind')==='Team');
+  // newly visible inner nodes start between their connected teams/nodes, not at a random place
+  for(const id of mov){const a=g.getNodeAttributes(id);if(a.placed)continue;
+   const ns=g.neighbors(id).filter(n=>vis.has(n)&&g.getNodeAttribute(n,'placed')&&g.getNodeAttribute(n,'kind')!=='Member');
+   let x,y;
+   if(ns.length){x=ns.reduce((s,n)=>s+g.getNodeAttribute(n,'x'),0)/ns.length*0.6;y=ns.reduce((s,n)=>s+g.getNodeAttribute(n,'y'),0)/ns.length*0.6;}
+   else{const ang=Math.random()*6.283,r=Math.sqrt(Math.random())*RIN*0.5;x=r*Math.cos(ang);y=r*Math.sin(ang);}
+   g.mergeNodeAttributes(id,{x:x+(Math.random()-.5)*30,y:y+(Math.random()-.5)*30,placed:true});}
+  temp=35; // re-heat: the inside of the circle moves again
+ }
+
+ // ---- force layout inside the circle (teams stay where they are) ----
+ const K=110;
+ function step(){
+  const disp=new Map(mov.map(id=>[id,[0,0]]));
+  const P=id=>g.getNodeAttributes(id);
+  for(let i=0;i<mov.length;i++){
+   const a=P(mov[i]),da=disp.get(mov[i]);
+   for(let j=i+1;j<mov.length;j++){
+    const b=P(mov[j]),db=disp.get(mov[j]);
+    let dx=a.x-b.x,dy=a.y-b.y;const dd=Math.hypot(dx,dy)||0.01;const f=K*K/dd;dx/=dd;dy/=dd;
+    da[0]+=dx*f;da[1]+=dy*f;db[0]-=dx*f;db[1]-=dy*f;}
+   for(const tm of visTeams){const b=P(tm);let dx=a.x-b.x,dy=a.y-b.y;const dd=Math.hypot(dx,dy)||0.01;const f=0.6*K*K/dd;da[0]+=dx/dd*f;da[1]+=dy/dd*f;}
+   da[0]-=a.x*0.25;da[1]-=a.y*0.25; // gravity to the centre
+  }
+  for(const e of visEdges){
+   const s=g.source(e),t=g.target(e),A=P(s),B=P(t);
+   let dx=A.x-B.x,dy=A.y-B.y;const dd=Math.hypot(dx,dy)||0.01;const f=dd*dd/K;dx/=dd;dy/=dd;
+   if(disp.has(s)){disp.get(s)[0]-=dx*f;disp.get(s)[1]-=dy*f;}
+   if(disp.has(t)){disp.get(t)[0]+=dx*f;disp.get(t)[1]+=dy*f;}
+  }
+  for(const id of mov){
+   const a=P(id),[fx,fy]=disp.get(id),len=Math.hypot(fx,fy);
+   if(len>0){const m=Math.min(len,temp);a.x+=fx/len*m;a.y+=fy/len*m;}
+   const r=Math.hypot(a.x,a.y);if(r>RIN){a.x*=RIN/r;a.y*=RIN/r;}
+  }
+ }
+
+ // ---- renderer ----
+ const renderer=new Sigma(g,document.getElementById('container'),{renderEdgeLabels:true,labelDensity:1,labelRenderedSizeThreshold:0,labelSize:12,labelGridCellSize:90});
+ const near=id=>!!focus&&(id===focus||g.areNeighbors(focus,id));
+ renderer.setSetting('nodeReducer',(id,a)=>{const n=near(id);const r={...a,hidden:!vis.has(id),color:focus&&!n?'#d9dfdd':a.color,zIndex:n?2:(a.kind==='Team'?1:0)};if(a.kind==='Member'&&!n)r.label='';if(n)r.forceLabel=true;return r;});
+ renderer.setSetting('edgeReducer',(id,a)=>{const on=focus&&(g.source(id)===focus||g.target(id)===focus);return {...a,hidden:!visEdges.has(id),size:on?3:1,label:on?a.label:'',color:focus&&!on?'#edf0ee':a.color};});
+
+ const update=()=>{date=quarters[+slider.value].date;document.getElementById('yearValue').textContent=quarters[+slider.value].label;focus=null;document.getElementById('info').textContent='Select a node. Teams stay on the circle; collaborations appear inside it.';recompute();renderer.refresh();};
+ slider.oninput=update;update();
  document.getElementById('rec-layers').innerHTML=Object.keys(colors).map(k=>`<label><input type="checkbox" value="${k}" checked><span style="color:${colors[k]}">${k}</span></label>`).join('');
- document.querySelectorAll('#rec-layers input').forEach(cb=>cb.onchange=()=>{cb.checked?active.add(cb.value):active.delete(cb.value);renderer.refresh();});
- renderer.on('clickNode',({node})=>{focus=node;const a=g.getNodeAttributes(node),rows=[];g.forEachEdge(node,(id,e,source,target)=>{if(edgeVisible(id))rows.push(g.getNodeAttribute(source===node?target:source,'label')+' — '+e.label+(e.record.start_date?' ('+e.record.start_date+' → '+(e.record.end_date||'ongoing')+')':''));});document.getElementById('info').innerHTML='<strong>'+esc(a.label)+'</strong><p>'+esc(a.kind)+'</p>'+rows.map(x=>'<p>'+esc(x)+'</p>').join('')+(!rows.length?'<p>No visible connections at this date.</p>':'');renderer.refresh();});
+ document.querySelectorAll('#rec-layers input').forEach(cb=>cb.onchange=()=>{cb.checked?active.add(cb.value):active.delete(cb.value);recompute();renderer.refresh();});
+ renderer.on('clickNode',({node})=>{focus=node;const a=g.getNodeAttributes(node),rows=[];g.forEachEdge(node,(id,e,s,t)=>{if(visEdges.has(id))rows.push(g.getNodeAttribute(s===node?t:s,'label')+' — '+e.label+(e.record.start_date?' ('+e.record.start_date+' → '+(e.record.end_date||'ongoing')+')':''));});
+  const sub=[a.record.role,a.record.institution,a.record.discipline].filter(Boolean).join(' · ');
+  document.getElementById('info').innerHTML='<strong>'+esc(a.label)+'</strong><p>'+esc(a.kind)+(sub?' · '+esc(sub):'')+'</p>'+rows.map(x=>'<p>'+esc(x)+'</p>').join('')+(!rows.length?'<p>No visible connections at this date.</p>':'');renderer.refresh();});
  renderer.on('clickStage',()=>{focus=null;renderer.refresh();});
- const settings=forceAtlas2.inferSettings(g);settings.gravity=1;settings.scalingRatio=10;
- document.getElementById('toggle').onclick=()=>{running=!running;document.getElementById('toggle').textContent=running?'⏸ Pause':'▶ Resume';};
- document.getElementById('noverlap').onclick=()=>{running=false;document.getElementById('toggle').textContent='▶ Resume';noverlap.assign(g,{maxIterations:100,settings:{margin:8,ratio:1.5}});renderer.refresh();};
- let ticks=0;function animate(){if(running){forceAtlas2.assign(g,{iterations:1,settings});renderer.refresh();if(++ticks>500){running=false;document.getElementById('toggle').textContent='▶ Resume';}}requestAnimationFrame(animate);}animate();
+ const tg=document.getElementById('toggle'),sp=document.getElementById('noverlap');
+ tg.onclick=()=>{running=!running;if(running&&temp<5)temp=15;tg.textContent=running?'⏸ Pause':'▶ Resume';};
+ sp.onclick=()=>{running=true;tg.textContent='⏸ Pause';temp=60;};
+ (function frame(){if(running&&temp>0.5){step();temp*=0.965;renderer.refresh();}requestAnimationFrame(frame);})();
 } catch(error){document.getElementById('info').textContent=error.message;}
 </script></body></html>
