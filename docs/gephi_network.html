@@ -226,7 +226,7 @@ try {
  const byTeam={};g.forEachNode((id,a)=>{if(a.kind==='Member')(byTeam[a.record.team_id]??=[]).push(id);});
  Object.entries(byTeam).forEach(([tm,ms])=>{
   if(!g.hasNode(tm))return;const ang=g.getNodeAttribute(tm,'ang');
-  ms.forEach((m,j)=>{const a=ang+(j-(ms.length-1)/2)*0.17,r=R+85+(j%2)*20;g.mergeNodeAttributes(m,{x:r*Math.cos(a),y:r*Math.sin(a),fixed:true,placed:true});});
+  ms.forEach((m,j)=>{const a=ang+(j-(ms.length-1)/2)*0.17,r=R+48+(j%2)*18;g.mergeNodeAttributes(m,{x:r*Math.cos(a),y:r*Math.sin(a),fixed:true,placed:true});});
  });
 
  // ---- time axis ----
@@ -293,10 +293,34 @@ try {
  }
 
  // ---- renderer ----
- const renderer=new Sigma(g,document.getElementById('container'),{renderEdgeLabels:true,labelDensity:1,labelRenderedSizeThreshold:0,labelSize:12,labelGridCellSize:90});
+ const renderer=new Sigma(g,document.getElementById('container'),{renderEdgeLabels:true,labelDensity:1,labelRenderedSizeThreshold:0,labelSize:12,labelGridCellSize:90,stagePadding:150});
  const near=id=>!!focus&&(id===focus||g.areNeighbors(focus,id));
- renderer.setSetting('nodeReducer',(id,a)=>{const n=near(id);const r={...a,hidden:!vis.has(id),color:focus&&!n?'#d9dfdd':a.color,zIndex:n?2:(a.kind==='Team'?1:0)};if(a.kind==='Member'&&!n)r.label='';if(n)r.forceLabel=true;return r;});
+ renderer.setSetting('nodeReducer',(id,a)=>{const n=near(id);const r={...a,hidden:!vis.has(id),color:focus&&!n?'#d9dfdd':a.color,zIndex:n?2:(a.kind==='Team'?1:0)};if(a.kind==='Team'){r.label='';r.forceLabel=false;return r;}if(a.kind==='Member'&&!n)r.label='';if(n)r.forceLabel=true;return r;});
  renderer.setSetting('edgeReducer',(id,a)=>{const on=focus&&(g.source(id)===focus||g.target(id)===focus);return {...a,hidden:!visEdges.has(id),size:on?3:1,label:on?a.label:'',color:focus&&!on?'#edf0ee':a.color};});
+
+
+ // ---- CeTi-style overlay: faint ring + team names rotated around the circle ----
+ const NS='http://www.w3.org/2000/svg';
+ const svg=document.createElementNS(NS,'svg');svg.setAttribute('style','position:fixed;left:0;top:0;width:100vw;height:100vh;pointer-events:none;z-index:1');
+ const ring=document.createElementNS(NS,'circle');ring.setAttribute('fill','none');ring.setAttribute('stroke','#dfe5e3');ring.setAttribute('stroke-width','1.5');svg.appendChild(ring);
+ const lbl={};
+ teamIds.forEach(id=>{const t=document.createElementNS(NS,'text');t.setAttribute('font-family','system-ui,-apple-system,Segoe UI,Roboto,sans-serif');t.setAttribute('font-size','13');t.setAttribute('font-weight','600');t.setAttribute('dominant-baseline','central');t.textContent=g.getNodeAttribute(id,'label').replace(/^Team\s+/i,'');svg.appendChild(t);lbl[id]=t;});
+ document.body.appendChild(svg);
+ function drawOverlay(){
+  const c=renderer.graphToViewport({x:0,y:0}),e=renderer.graphToViewport({x:R,y:0});
+  ring.setAttribute('cx',c.x);ring.setAttribute('cy',c.y);ring.setAttribute('r',Math.hypot(e.x-c.x,e.y-c.y));
+  for(const id of teamIds){
+   const ang=g.getNodeAttribute(id,'ang'),ux=Math.cos(ang),uy=Math.sin(ang);
+   const p=renderer.graphToViewport({x:(R+82)*ux,y:(R+82)*uy}),q=renderer.graphToViewport({x:(R+83)*ux,y:(R+83)*uy});
+   const th=Math.atan2(q.y-p.y,q.x-p.x)*180/Math.PI,flip=Math.abs(th)>90,t=lbl[id];
+   t.setAttribute('transform','translate('+p.x+','+p.y+') rotate('+(flip?th+180:th)+')');
+   t.setAttribute('text-anchor',flip?'end':'start');
+   t.setAttribute('fill',g.getNodeAttribute(id,'color'));
+   t.setAttribute('opacity',(focus&&!near(id))?'0.25':'1');
+   t.setAttribute('display',vis.has(id)?'':'none');
+  }
+ }
+ renderer.on('afterRender',drawOverlay);drawOverlay();
 
  const update=()=>{date=quarters[+slider.value].date;document.getElementById('yearValue').textContent=quarters[+slider.value].label;focus=null;document.getElementById('info').textContent='Select a node. Teams stay on the circle; collaborations appear inside it.';recompute();renderer.refresh();};
  slider.oninput=update;update();
