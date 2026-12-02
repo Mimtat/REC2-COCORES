@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
+  <meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>REC² network</title>
   <style>
     :root{
@@ -142,6 +142,14 @@
       opacity: 0.70;
       line-height: 1.25;
     }
+  
+    *{box-sizing:border-box} #sidebar{width:250px;max-height:calc(100vh - 24px);overflow:auto;z-index:5}
+    #container{position:fixed;left:274px;right:320px;top:0;width:auto;height:100vh}
+    #info{width:296px;max-height:calc(100vh - 24px);overflow:auto;line-height:1.55;z-index:5}
+    .controls-row{grid-template-columns:1fr 1fr}.range-label{display:block;font-size:12px;padding:8px 0}
+    .team-label{paint-order:stroke;stroke:white;stroke-width:4px;stroke-linejoin:round;cursor:pointer;pointer-events:auto}
+    @media(max-width:1000px){#container{right:0}#info{top:auto!important;bottom:12px;right:12px;max-height:25vh;width:260px}}
+    @media(max-width:650px){#sidebar{width:190px;max-height:40vh}#container{left:0;top:40vh;height:60vh}#info{top:12px!important;bottom:auto;max-height:36vh;width:calc(100vw - 218px)}.panel{padding:9px}}
   </style>
 </head>
 
@@ -151,13 +159,20 @@
       <div class="panel-title">Layout</div>
       <div class="controls-row">
         <button id="toggle">⏸ Pause</button>
-        <button id="noverlap">↻ Re-layout</button>
+        <button id="noverlap">↻ Re-layout</button><button id="fit">Fit circle</button><button id="clear">Clear focus</button>
        
       </div>
       <div class="hint">Teams stay fixed on the circle. “Re-layout” shakes up the collaborations inside it.</div>
     </div>
 
-    <div class="panel" id="filters"><div id="rec-layers"></div>
+    <div class="panel"><div class="panel-title">Readability</div>
+      <label><input id="node-labels" type="checkbox" checked>Node labels</label>
+      <label><input id="edge-labels" type="checkbox">Edge labels</label>
+      <label class="range-label" for="node-size">Node size <output id="node-size-value">1.3×</output></label><input id="node-size" type="range" min="1" max="2.5" step="0.1" value="1.3">
+      <label class="range-label" for="label-size">Text size <output id="label-size-value">15 px</output></label><input id="label-size" type="range" min="12" max="24" step="1" value="15">
+      <label class="range-label" for="spacing">Inner spacing <output id="spacing-value">1.3×</output></label><input id="spacing" type="range" min="0.8" max="2" step="0.1" value="1.3">
+      <p class="hint">Hover to explore; click to keep a selection. Scroll to zoom. Labels may be suppressed when crowded; zoom or select a node to read them.</p>
+    </div><div class="panel" id="filters"><div id="rec-layers"></div>
       <div class="panel-title">Filter</div>
       <div class="filters-grid">
         
@@ -191,17 +206,20 @@ import Graph from "https://cdn.jsdelivr.net/npm/graphology@0.25.4/+esm";
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 try {
  const response=await fetch('./data.json');if(!response.ok)throw Error('Cannot load data.json');const d=await response.json();
+ d.links??={}; for(const key of ["themes","cases","teams","people","publications","keywords","collaborationStages"])d[key]??=[];for(const key of ["themeCase","publicationAuthor","publicationCase","publicationKeyword"])d.links[key]??=[];
  const g=new Graph({multi:true,type:'undirected'});
  // ---- categories (colour = type of collaboration) ----
  const colors={Theme:'#149559','Case study':'#687a7c',Event:'#d95f3b',Publication:'#386d9c',Other:'#8b8f94',Team:'#6760a5',Member:'#a36c4c',Output:'#4f8fc0',Keyword:'#b7a02c'};
- const sizes={Theme:14,'Case study':10,Event:9,Publication:9,Other:8,Team:13,Member:6,Output:7,Keyword:5};
+ const sizes={Theme:14,'Case study':13,Event:11,Publication:11,Other:10,Team:18,Member:9,Output:11,Keyword:8};
+ const ui={nodes:true,edges:false,nodeScale:1.3,textSize:15,spacing:1.3};
  const INNER=new Set(['Theme','Case study','Event','Publication','Other','Output','Keyword']); // move freely inside the circle
  const themeCaseIds=new Set((d.links.themeCase||[]).map(x=>x.case_id));
  // a "case" record becomes Event / Publication / Case study / Other: explicit field first, then name prefix, then theme link
  const modeOf=c=>{const t=String(c.case_type||c.type||c.category||c.mode||'').toLowerCase(),n=String(c.case_name||'');
   if(t.includes('event')||/^event\b/i.test(n))return 'Event';
   if(t.includes('publication')||/^publication\b/i.test(n))return 'Publication';
-  if(t.includes('case')||/^(CS\s?\d|case)/i.test(n)||themeCaseIds.has(c.case_id))return 'Case study';
+  if(t)return t.includes('case')?'Case study':'Other';
+  if(/^(CS\s?\d|case)/i.test(n)||themeCaseIds.has(c.case_id))return 'Case study';
   return 'Other';};
  let counter=0;
  const add=(kind,id,label,record)=>{const i=counter++;g.addNode(id,{label,kind,record,x:Math.cos(i*2.4)*60,y:Math.sin(i*2.4)*60,size:sizes[kind],color:record.color_hex||colors[kind],placed:false});};
@@ -219,24 +237,41 @@ try {
  d.links.publicationCase.forEach(x=>connect(x.publication_id,x.case_id,'Publication case',x));
  d.links.publicationKeyword.forEach(x=>connect(x.publication_id,x.keyword_id,'Keyword',x));
 
+ // Released means a reached outcome date; explicit status is used only when no date exists.
+ const dateValue=r=>{for(const key of ['release_date','publication_date','event_date','published_date']){const v=String(r[key]||'').trim();if(/^\d{4}-\d{2}-\d{2}$/.test(v))return v;}return '';};
+ const released=r=>{const when=dateValue(r);if(when)return when<=date;
+  const state=String(r.status||r.publication_status||r.event_status||r.state||'').trim().toLowerCase();
+  return r.released===true||r.released===1||String(r.released).toLowerCase()==='true'||(!/\b(not|unreleased|planned|pending|draft)\b/.test(state)&&/\b(released?|published|completed|held)\b/.test(state));
+ };
+ function edgeWeight(id){const a=g.getNodeAttributes(g.source(id)),b=g.getNodeAttributes(g.target(id));
+  if(a.kind==='Case study'||b.kind==='Case study')return 5;
+  const outcomes=[a,b].filter(x=>['Publication','Output','Event'].includes(x.kind));
+  if(!outcomes.length)return 1;
+  return Math.max(...outcomes.map(x=>(released(x.record)||released(g.getEdgeAttribute(id,'record')))?(x.kind==='Event'?3:4):1));
+ }
  // ---- fixed positions: teams on a circle, members fanned out outside it ----
- const R=320, RIN=R*0.8;
+ const teamCount=d.teams.length, memberCount=d.people.length, innerCount=d.themes.length+d.cases.length+d.publications.length+d.keywords.length;
+ const R=Math.max(440,teamCount*26,Math.sqrt(Math.max(1,innerCount))*90), RIN=R*0.74;
  const teamIds=g.filterNodes((_,a)=>a.kind==='Team').sort();
  teamIds.forEach((id,i)=>{const ang=-Math.PI/2+i*2*Math.PI/teamIds.length;g.mergeNodeAttributes(id,{x:R*Math.cos(ang),y:R*Math.sin(ang),ang,fixed:true,placed:true});});
  const byTeam={};g.forEachNode((id,a)=>{if(a.kind==='Member')(byTeam[a.record.team_id]??=[]).push(id);});
  Object.entries(byTeam).forEach(([tm,ms])=>{
-  if(!g.hasNode(tm))return;const ang=g.getNodeAttribute(tm,'ang');
-  ms.forEach((m,j)=>{const a=ang+(j-(ms.length-1)/2)*0.17,r=R+48+(j%2)*18;g.mergeNodeAttributes(m,{x:r*Math.cos(a),y:r*Math.sin(a),fixed:true,placed:true});});
+  ms.sort();const known=g.hasNode(tm),ang=known?g.getNodeAttribute(tm,'ang'):Math.PI;
+  const sector=2*Math.PI/Math.max(1,teamIds.length),columns=Math.max(1,Math.floor(sector*(R+140)/65));
+  ms.forEach((m,j)=>{const row=Math.floor(j/columns),count=Math.min(columns,ms.length-row*columns),col=j%columns;
+   const delta=Math.min(0.13,sector*0.78/Math.max(1,count)),theta=ang+(col-(count-1)/2)*delta,r=R+145+row*85;
+   g.mergeNodeAttributes(m,{x:r*Math.cos(theta),y:r*Math.sin(theta),fixed:true,placed:true});});
  });
 
  // ---- time axis ----
- const years=[2026,new Date().getFullYear()];g.forEachNode((_,a)=>{for(const k of ['start_date','end_date','first_visible_date'])if(a.record[k])years.push(+a.record[k].slice(0,4));});g.forEachEdge((_,a)=>{for(const k of ['start_date','end_date'])if(a.record[k])years.push(+a.record[k].slice(0,4));});
+ const years=[2026,new Date().getFullYear()];g.forEachNode((_,a)=>{for(const k of ['start_date','end_date','first_visible_date','release_date','publication_date','event_date','published_date'])if(a.record[k])years.push(+a.record[k].slice(0,4));});g.forEachEdge((_,a)=>{for(const k of ['start_date','end_date'])if(a.record[k])years.push(+a.record[k].slice(0,4));});
  const quarters=[];for(let y=Math.min(...years);y<=Math.max(...years);y++)for(let q=1;q<=4;q++)quarters.push({label:y+' Q'+q,date:new Date(Date.UTC(y,q*3,0)).toISOString().slice(0,10)});
- const slider=document.getElementById('yearSlider');slider.min=0;slider.max=quarters.length-1;slider.value=0;
+ const slider=document.getElementById('yearSlider');slider.min=0;slider.max=quarters.length-1;slider.value=Math.max(0,quarters.findIndex(q=>q.label===new Date().getFullYear()+' Q'+(Math.floor(new Date().getMonth()/3)+1)));
 
  // ---- what is visible at the selected quarter ----
- let date='',focus=null,active=new Set(Object.keys(colors)),running=true,temp=0;
+ let date='',focus=null,pinned=null,hovered=null,focusNodes=new Set(),focusEdges=new Set(),active=new Set(Object.keys(colors)),running=true,temp=0;
  let vis=new Set(),visEdges=new Set(),mov=[],visTeams=[];
+ const weights=new Map();
  const inside=r=>(!r.start_date||r.start_date<=date)&&(!r.end_date||date<r.end_date);
  const base=id=>{const a=g.getNodeAttributes(id);return active.has(a.kind)&&inside(a.record)&&(!a.record.first_visible_date||a.record.first_visible_date<=date);};
  const other=(id,s,t)=>s===id?t:s;
@@ -247,12 +282,13 @@ try {
   switch(a.kind){
    case 'Member':{const tm=a.record.team_id;return g.hasNode(tm)&&inside(g.getNodeAttribute(tm,'record'));}
    case 'Event':case 'Publication':case 'Other':return hasTeamEdge(id);          // appears with its first team connection
-   case 'Keyword':return g.someEdge(id,(e,ea,s,t)=>{const o=other(id,s,t);return g.getNodeAttribute(o,'kind')==='Output'&&base(o);});
+   case 'Keyword':return g.someEdge(id,(e,ea,s,t)=>{const o=other(id,s,t);return g.getNodeAttribute(o,'kind')==='Output'&&base(o)&&inside(ea.record);});
    default:return true;                                                            // Team, Theme, Case study, Output
   }};
  function recompute(){
   vis=new Set(g.nodes().filter(visibleNode));
   visEdges=new Set(g.edges().filter(e=>vis.has(g.source(e))&&vis.has(g.target(e))&&inside(g.getEdgeAttribute(e,'record'))));
+  weights.clear();for(const id of visEdges)weights.set(id,edgeWeight(id));
   mov=[...vis].filter(id=>INNER.has(g.getNodeAttribute(id,'kind')));
   visTeams=[...vis].filter(id=>g.getNodeAttribute(id,'kind')==='Team');
   // newly visible inner nodes start between their connected teams/nodes, not at a random place
@@ -262,11 +298,11 @@ try {
    if(ns.length){x=ns.reduce((s,n)=>s+g.getNodeAttribute(n,'x'),0)/ns.length*0.6;y=ns.reduce((s,n)=>s+g.getNodeAttribute(n,'y'),0)/ns.length*0.6;}
    else{const ang=Math.random()*6.283,r=Math.sqrt(Math.random())*RIN*0.5;x=r*Math.cos(ang);y=r*Math.sin(ang);}
    g.mergeNodeAttributes(id,{x:x+(Math.random()-.5)*30,y:y+(Math.random()-.5)*30,placed:true});}
-  temp=35; // re-heat: the inside of the circle moves again
+  temp=22; // re-heat: the inside of the circle moves again
  }
 
  // ---- force layout inside the circle (teams stay where they are) ----
- const K=110;
+ const K=135;
  function step(){
   const disp=new Map(mov.map(id=>[id,[0,0]]));
   const P=id=>g.getNodeAttributes(id);
@@ -274,14 +310,14 @@ try {
    const a=P(mov[i]),da=disp.get(mov[i]);
    for(let j=i+1;j<mov.length;j++){
     const b=P(mov[j]),db=disp.get(mov[j]);
-    let dx=a.x-b.x,dy=a.y-b.y;const dd=Math.hypot(dx,dy)||0.01;const f=K*K/dd;dx/=dd;dy/=dd;
+    let dx=a.x-b.x,dy=a.y-b.y;const dd=Math.hypot(dx,dy)||0.01;const f=K*K*ui.spacing*ui.spacing/dd;dx/=dd;dy/=dd;
     da[0]+=dx*f;da[1]+=dy*f;db[0]-=dx*f;db[1]-=dy*f;}
    for(const tm of visTeams){const b=P(tm);let dx=a.x-b.x,dy=a.y-b.y;const dd=Math.hypot(dx,dy)||0.01;const f=0.6*K*K/dd;da[0]+=dx/dd*f;da[1]+=dy/dd*f;}
    da[0]-=a.x*0.25;da[1]-=a.y*0.25; // gravity to the centre
   }
   for(const e of visEdges){
    const s=g.source(e),t=g.target(e),A=P(s),B=P(t);
-   let dx=A.x-B.x,dy=A.y-B.y;const dd=Math.hypot(dx,dy)||0.01;const f=dd*dd/K;dx/=dd;dy/=dd;
+   let dx=A.x-B.x,dy=A.y-B.y;const dd=Math.hypot(dx,dy)||0.01;const f=dd*dd/K*Math.sqrt(weights.get(e)||1);dx/=dd;dy/=dd;
    if(disp.has(s)){disp.get(s)[0]-=dx*f;disp.get(s)[1]-=dy*f;}
    if(disp.has(t)){disp.get(t)[0]+=dx*f;disp.get(t)[1]+=dy*f;}
   }
@@ -290,49 +326,84 @@ try {
    if(len>0){const m=Math.min(len,temp);a.x+=fx/len*m;a.y+=fy/len*m;}
    const r=Math.hypot(a.x,a.y);if(r>RIN){a.x*=RIN/r;a.y*=RIN/r;}
   }
+  // Resolve inner-node overlaps after spring motion. Ring and members remain fixed.
+  for(let pass=0;pass<2;pass++)for(let i=0;i<mov.length;i++)for(let j=i+1;j<mov.length;j++){
+   const a=P(mov[i]),b=P(mov[j]);let dx=a.x-b.x,dy=a.y-b.y,dist=Math.hypot(dx,dy);
+   if(dist<0.001){dx=Math.cos(i+j*2.4);dy=Math.sin(i+j*2.4);dist=1;}
+   const gap=(a.size+b.size)*ui.nodeScale*1.5+22*ui.spacing;
+   if(dist<gap){const shift=(gap-dist)*.5;dx/=dist;dy/=dist;a.x+=dx*shift;a.y+=dy*shift;b.x-=dx*shift;b.y-=dy*shift;}
+  }
+  for(const id of mov){const a=P(id),r=Math.hypot(a.x,a.y);if(r>RIN){a.x*=RIN/r;a.y*=RIN/r;}}
  }
 
- // ---- renderer ----
- const renderer=new Sigma(g,document.getElementById('container'),{renderEdgeLabels:true,labelDensity:1,labelRenderedSizeThreshold:0,labelSize:12,labelGridCellSize:90,stagePadding:150});
- const near=id=>!!focus&&(id===focus||g.areNeighbors(focus,id));
- renderer.setSetting('nodeReducer',(id,a)=>{const n=near(id);const r={...a,hidden:!vis.has(id),color:focus&&!n?'#d9dfdd':a.color,zIndex:n?2:(a.kind==='Team'?1:0)};if(a.kind==='Team'){r.label='';r.forceLabel=false;return r;}if(a.kind==='Member'&&!n)r.label='';if(n)r.forceLabel=true;return r;});
- renderer.setSetting('edgeReducer',(id,a)=>{const on=focus&&(g.source(id)===focus||g.target(id)===focus);return {...a,hidden:!visEdges.has(id),size:on?3:1,label:on?a.label:'',color:focus&&!on?'#edf0ee':a.color};});
-
+ // ---- renderer and visible paths for hover/click focus ----
+ const renderer=new Sigma(g,document.getElementById('container'),{renderEdgeLabels:true,labelDensity:1,labelRenderedSizeThreshold:0,labelSize:15,edgeLabelSize:13,labelGridCellSize:110,stagePadding:75,zIndex:true});
+ function rebuildFocus(){focus=hovered||pinned;focusNodes=new Set(focus?[focus]:[]);focusEdges=new Set();if(!focus)return;
+  const visit=id=>{g.forEachEdge(id,(e,a,s,t)=>{if(!visEdges.has(e))return;focusEdges.add(e);focusNodes.add(s);focusNodes.add(t);});};
+  visit(focus);
+  // For a team, show its collaborations and their theme/keyword/output context,
+  // plus publications authored by its members. Do not recurse into other teams.
+  if(g.getNodeAttribute(focus,'kind')==='Team'){
+   const direct=[...focusNodes];for(const id of direct){if(id===focus||g.getNodeAttribute(id,'kind')==='Team')continue;
+    if(g.getNodeAttribute(id,'kind')==='Member')g.forEachEdge(id,(e,a,s,t)=>{const o=other(id,s,t);if(visEdges.has(e)&&['Output','Publication'].includes(g.getNodeAttribute(o,'kind'))){focusEdges.add(e);focusNodes.add(o);}});
+    else visit(id);
+   }
+   for(const id of [...focusNodes])if(['Output','Publication'].includes(g.getNodeAttribute(id,'kind')))visit(id);
+  }
+ }
+ const near=id=>focusNodes.has(id);
+ renderer.setSetting('nodeReducer',(id,a)=>{const n=near(id),on=ui.nodes||n;
+  return {...a,hidden:!vis.has(id),size:a.size*ui.nodeScale*(id===focus?1.18:1),color:focus&&!n?'#e1e6e4':a.color,zIndex:n?2:(a.kind==='Team'?1:0),label:a.kind==='Team'||!on?'':a.label,forceLabel:n&&a.kind!=='Team'};});
+ renderer.setSetting('edgeReducer',(id,a)=>{const on=focusEdges.has(id),weight=weights.get(id)||1;
+  return {...a,hidden:!visEdges.has(id),size:(0.55+weight*0.65)*(on?1.3:1),label:ui.edges&&(!focus||on)?a.label:'',color:focus&&!on?'#f0f3f1':on?'#467e7c':a.color};});
 
  // ---- CeTi-style overlay: faint ring + team names rotated around the circle ----
  const NS='http://www.w3.org/2000/svg';
- const svg=document.createElementNS(NS,'svg');svg.setAttribute('style','position:fixed;left:0;top:0;width:100vw;height:100vh;pointer-events:none;z-index:1');
+ const svg=document.createElementNS(NS,'svg');svg.setAttribute('style','position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:3');
  const ring=document.createElementNS(NS,'circle');ring.setAttribute('fill','none');ring.setAttribute('stroke','#dfe5e3');ring.setAttribute('stroke-width','1.5');svg.appendChild(ring);
  const lbl={};
- teamIds.forEach(id=>{const t=document.createElementNS(NS,'text');t.setAttribute('font-family','system-ui,-apple-system,Segoe UI,Roboto,sans-serif');t.setAttribute('font-size','13');t.setAttribute('font-weight','600');t.setAttribute('dominant-baseline','central');t.textContent=g.getNodeAttribute(id,'label').replace(/^Team\s+/i,'');svg.appendChild(t);lbl[id]=t;});
- document.body.appendChild(svg);
+ teamIds.forEach(id=>{const t=document.createElementNS(NS,'text');t.setAttribute('font-family','system-ui,-apple-system,Segoe UI,Roboto,sans-serif');t.setAttribute('font-size','15');t.setAttribute('class','team-label');t.setAttribute('tabindex','0');t.setAttribute('role','button');t.setAttribute('aria-label',g.getNodeAttribute(id,'label'));
+ t.addEventListener('pointerenter',()=>setHover(id));t.addEventListener('pointerleave',()=>setHover(null));t.addEventListener('click',()=>pin(id));t.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();pin(id);}});t.setAttribute('font-weight','600');t.setAttribute('dominant-baseline','central');t.textContent=g.getNodeAttribute(id,'label').replace(/^Team\s+/i,'');svg.appendChild(t);lbl[id]=t;});
+ document.getElementById('container').appendChild(svg);
  function drawOverlay(){
   const c=renderer.graphToViewport({x:0,y:0}),e=renderer.graphToViewport({x:R,y:0});
   ring.setAttribute('cx',c.x);ring.setAttribute('cy',c.y);ring.setAttribute('r',Math.hypot(e.x-c.x,e.y-c.y));
   for(const id of teamIds){
    const ang=g.getNodeAttribute(id,'ang'),ux=Math.cos(ang),uy=Math.sin(ang);
-   const p=renderer.graphToViewport({x:(R+82)*ux,y:(R+82)*uy}),q=renderer.graphToViewport({x:(R+83)*ux,y:(R+83)*uy});
+   const p=renderer.graphToViewport({x:(R+36)*ux,y:(R+36)*uy}),q=renderer.graphToViewport({x:(R+37)*ux,y:(R+37)*uy});
    const th=Math.atan2(q.y-p.y,q.x-p.x)*180/Math.PI,flip=Math.abs(th)>90,t=lbl[id];
    t.setAttribute('transform','translate('+p.x+','+p.y+') rotate('+(flip?th+180:th)+')');
    t.setAttribute('text-anchor',flip?'end':'start');
-   t.setAttribute('fill',g.getNodeAttribute(id,'color'));
+   t.setAttribute('fill','#3b3569');t.setAttribute('font-size',ui.textSize);t.setAttribute('font-weight',focus===id?'800':'600');
    t.setAttribute('opacity',(focus&&!near(id))?'0.25':'1');
-   t.setAttribute('display',vis.has(id)?'':'none');
+   t.setAttribute('display',vis.has(id)&&(ui.nodes||near(id))?'':'none');
   }
  }
  renderer.on('afterRender',drawOverlay);drawOverlay();
 
- const update=()=>{date=quarters[+slider.value].date;document.getElementById('yearValue').textContent=quarters[+slider.value].label;focus=null;document.getElementById('info').textContent='Select a node. Teams stay on the circle; collaborations appear inside it.';recompute();renderer.refresh();};
+ function showInfo(){if(!focus){document.getElementById('info').innerHTML='<strong>REC² collaboration network</strong><p>Hover over a team or click to keep a selection. Teams sit on the ring; members are outside it.</p><p>Edge weights: case study 5 · released publication 4 · released event 3 · other 1.</p><p>Shared case involvement does not by itself establish direct collaboration.</p>';return;}
+  const a=g.getNodeAttributes(focus),rows=[];g.forEachEdge(focus,(id,e,s,t)=>{if(visEdges.has(id))rows.push('<p>'+esc(g.getNodeAttribute(s===focus?t:s,'label'))+' — '+esc(e.label)+' <small>['+weights.get(id)+']</small>'+ (e.record.start_date?'<br><small>'+esc(e.record.start_date)+' → '+esc(e.record.end_date||'ongoing')+'</small>':'')+'</p>');});
+  document.getElementById('info').innerHTML='<strong>'+esc(a.label)+'</strong><p>'+esc(a.kind)+'</p>'+[a.record.role,a.record.institution,a.record.discipline].filter(Boolean).map(x=>'<p>'+esc(x)+'</p>').join('')+rows.join('')+(!rows.length?'<p>No visible connections at this date.</p>':'');
+ }
+ function refreshFocus(){rebuildFocus();showInfo();renderer.refresh();}
+ function setHover(id){hovered=id;refreshFocus();}
+ function pin(id){pinned=pinned===id?null:id;hovered=null;refreshFocus();}
+ const update=()=>{date=quarters[+slider.value].date;document.getElementById('yearValue').textContent=quarters[+slider.value].label;pinned=null;hovered=null;recompute();refreshFocus();};
  slider.oninput=update;update();
  document.getElementById('rec-layers').innerHTML=Object.keys(colors).map(k=>`<label><input type="checkbox" value="${k}" checked><span style="color:${colors[k]}">${k}</span></label>`).join('');
- document.querySelectorAll('#rec-layers input').forEach(cb=>cb.onchange=()=>{cb.checked?active.add(cb.value):active.delete(cb.value);recompute();renderer.refresh();});
- renderer.on('clickNode',({node})=>{focus=node;const a=g.getNodeAttributes(node),rows=[];g.forEachEdge(node,(id,e,s,t)=>{if(visEdges.has(id))rows.push(g.getNodeAttribute(s===node?t:s,'label')+' — '+e.label+(e.record.start_date?' ('+e.record.start_date+' → '+(e.record.end_date||'ongoing')+')':''));});
-  const sub=[a.record.role,a.record.institution,a.record.discipline].filter(Boolean).join(' · ');
-  document.getElementById('info').innerHTML='<strong>'+esc(a.label)+'</strong><p>'+esc(a.kind)+(sub?' · '+esc(sub):'')+'</p>'+rows.map(x=>'<p>'+esc(x)+'</p>').join('')+(!rows.length?'<p>No visible connections at this date.</p>':'');renderer.refresh();});
- renderer.on('clickStage',()=>{focus=null;renderer.refresh();});
+ document.querySelectorAll('#rec-layers input').forEach(cb=>cb.onchange=()=>{cb.checked?active.add(cb.value):active.delete(cb.value);hovered=null;if(pinned&&!visibleNode(pinned))pinned=null;recompute();refreshFocus();});
+ renderer.on('enterNode',({node})=>setHover(node));renderer.on('leaveNode',()=>setHover(null));
+ renderer.on('clickNode',({node})=>pin(node));renderer.on('clickStage',()=>{pinned=null;hovered=null;refreshFocus();});
+ document.getElementById('clear').onclick=()=>{pinned=null;hovered=null;refreshFocus();};
+ document.getElementById('fit').onclick=()=>renderer.getCamera().animatedReset({duration:350});
+ document.getElementById('node-labels').onchange=e=>{ui.nodes=e.target.checked;renderer.refresh();};
+ document.getElementById('edge-labels').onchange=e=>{ui.edges=e.target.checked;renderer.refresh();};
+ document.getElementById('node-size').oninput=e=>{ui.nodeScale=+e.target.value;document.getElementById('node-size-value').textContent=ui.nodeScale+'×';temp=22;running=true;document.getElementById('toggle').textContent='⏸ Pause';renderer.refresh();};
+ document.getElementById('label-size').oninput=e=>{ui.textSize=+e.target.value;document.getElementById('label-size-value').textContent=ui.textSize+' px';renderer.setSetting('labelSize',ui.textSize);renderer.setSetting('edgeLabelSize',ui.textSize-1);renderer.refresh();};
+ document.getElementById('spacing').oninput=e=>{ui.spacing=+e.target.value;document.getElementById('spacing-value').textContent=ui.spacing+'×';temp=22;running=true;document.getElementById('toggle').textContent='⏸ Pause';};
  const tg=document.getElementById('toggle'),sp=document.getElementById('noverlap');
  tg.onclick=()=>{running=!running;if(running&&temp<5)temp=15;tg.textContent=running?'⏸ Pause':'▶ Resume';};
- sp.onclick=()=>{running=true;tg.textContent='⏸ Pause';temp=60;};
- (function frame(){if(running&&temp>0.5){step();temp*=0.965;renderer.refresh();}requestAnimationFrame(frame);})();
+ sp.onclick=()=>{running=true;tg.textContent='⏸ Pause';temp=25;mov.forEach((id,i)=>{const a=g.getNodeAttributes(id),angle=i*2.399963;a.x=Math.cos(angle)*RIN*Math.sqrt((i+.5)/Math.max(1,mov.length))*.9;a.y=Math.sin(angle)*RIN*Math.sqrt((i+.5)/Math.max(1,mov.length))*.9;});};
+ (function frame(){if(running&&temp>0.5){step();temp*=0.98;renderer.refresh();}requestAnimationFrame(frame);})();
 } catch(error){document.getElementById('info').textContent=error.message;}
 </script></body></html>
